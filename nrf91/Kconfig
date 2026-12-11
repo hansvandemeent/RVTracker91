@@ -1,0 +1,29 @@
+mainmenu "SoftAP nRF91"
+source "Kconfig.zephyr"
+config APP_SENSOR_HUMIDITY
+	bool
+	default y
+config APP_SENSOR_AIR_PRESSURE
+	bool
+	default y
+config APP_SENSOR_ACCELEROMETER
+	bool "Enable the ADXL362 movement sensor"
+	default n
+
+config APP_GNSS_LOCATION_CHANGE_FILTER
+	bool "Only report GNSS movement greater than 100 m"
+	default y
+	help
+	  Suppress the scheduled GNSS location report unless the new position is
+	  more than 100 metres from the last location accepted by the webhook.
+	  Disable this to report every valid GNSS position while armed.
+
+config APP_GNSS_FIRST_FIX_TIMEOUT
+	int "Initial GNSS acquisition timeout (seconds)"
+	default 180
+	range 60 3600
+
+config APP_GNSS_FIX_TIMEOUT
+	int "Subsequent GNSS acquisition timeout (seconds)"
+	default 60
+	range 10 3600

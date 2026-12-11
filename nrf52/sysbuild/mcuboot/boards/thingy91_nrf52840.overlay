@@ -1,0 +1,22 @@
+/* Keep the MCUboot slot and scratch layout consistent with the
+ * application overlay. */
+
+&slot0_partition {
+	reg = <0x00012000 0x0004e000>;
+};
+
+&slot1_partition {
+	reg = <0x00060000 0x0004e000>;
+};
+
+&scratch_partition {
+	reg = <0x000ae000 0x00004000>;
+};
+
+&flash0 {
+	log_partition: partition@b2000 {
+		compatible = "zephyr,mapped-partition";
+		label = "log-storage";
+		reg = <0x000b2000 0x0004a000>;
+	};
+};

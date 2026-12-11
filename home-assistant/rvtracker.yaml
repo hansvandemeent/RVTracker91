@@ -1,0 +1,101 @@
+# Home Assistant configuration for the RVTracker91 webhook payloads.
+#
+# The tracker posts one JSON object per HTTPS request. Each object carries
+# only the fields of one measurement group:
+#
+#   {"t":21.4,"h":44,"p":101260,"b":3.85}   environment: temperature in deg C,
+#                                           relative humidity in %, pressure
+#                                           in Pa, battery voltage in V
+#   {"lat":52.0905,"lon":5.1214}            location in degrees
+#   {"a":1}                                 1 = armed, 0 = disarmed
+#   {"m":1}                                 movement detected
+#
+# A payload without a field leaves the corresponding sensor unchanged, so
+# field presence decides which sensor updates; `t` is the only field that is
+# always present in an environment payload.
+
+# Receives the POSTs and re-fires them as rvtracker_update events. The
+# webhook id is a secret and lives in secrets.yaml next to this file (not
+# committed to the repository):
+#
+#   rvtracker_webhook_id: <the id from the tracker's WEBHOOK URL>
+#
+# The tracker posts to https://<host>/api/webhook/<webhook_id>.
+automation:
+  - alias: RVTracker webhook
+    id: rvtracker_webhook
+    mode: queued
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret rvtracker_webhook_id
+        allowed_methods:
+          - POST
+        # The tracker posts from the LTE network, so the webhook must
+        # accept external calls.
+        local_only: false
+    actions:
+      - event: rvtracker_update
+        event_data:
+          payload: "{{ trigger.json }}"
+
+template:
+  - trigger:
+      - platform: event
+        event_type: rvtracker_update
+    variables:
+      p: "{{ trigger.event.data.payload }}"
+    sensor:
+      - name: RVTracker Last Update
+        unique_id: rvtracker_last_update
+        device_class: timestamp
+        state: "{{ now().isoformat() }}"
+        attributes:
+          last_payload: "{{ p | tojson }}"
+
+      - name: RVTracker Temperature
+        unique_id: rvtracker_temperature
+        device_class: temperature
+        unit_of_measurement: "°C"
+        state_class: measurement
+        state: "{{ p.t if 't' in p else this.state }}"
+
+      - name: RVTracker Humidity
+        unique_id: rvtracker_humidity
+        device_class: humidity
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ p.h if 'h' in p else this.state }}"
+
+      - name: RVTracker Pressure
+        unique_id: rvtracker_pressure
+        device_class: pressure
+        unit_of_measurement: "hPa"
+        state_class: measurement
+        state: "{{ (p.p / 100) if 'p' in p else this.state }}"
+
+      - name: RVTracker Battery Voltage
+        unique_id: rvtracker_battery_voltage
+        device_class: voltage
+        unit_of_measurement: "V"
+        state_class: measurement
+        state: "{{ p.b if 'b' in p else this.state }}"
+
+      - name: RVTracker Location
+        unique_id: rvtracker_location
+        state: "{{ now().isoformat() if 'lat' in p else this.state }}"
+        attributes:
+          latitude: "{{ p.lat if 'lat' in p else this.attributes.latitude }}"
+          longitude: "{{ p.lon if 'lon' in p else this.attributes.longitude }}"
+
+    binary_sensor:
+      - name: RVTracker Armed
+        unique_id: rvtracker_armed
+        state: "{{ (p.a | int == 1) if 'a' in p else (this.state == 'on') }}"
+
+      - name: RVTracker Moved
+        unique_id: rvtracker_moved
+        device_class: motion
+        state: >
+          {{ 'm' in p or
+            (this.state == 'on' and
+             now() - this.last_changed < timedelta(minutes=10)) }}

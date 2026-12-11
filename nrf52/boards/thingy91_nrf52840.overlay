@@ -1,0 +1,50 @@
+/*
+ * Peripherals for the RVTracer companion on the Thingy:91 nRF52840.
+ * UART0 and UART1 are wired to the nRF9160 UART0 and UART1.
+ */
+
+&uart1 {
+	status = "okay";
+	current-speed = <115200>;
+	/* TIMER-assisted RX byte counting: reception stays reliable without
+	 * flow control even when interrupts are delayed by BLE radio work. */
+	timer = <&timer1>;
+};
+
+&timer1 {
+	status = "okay";
+};
+
+/ {
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+	};
+};
+
+zephyr_udc0: &usbd {
+	cdc_acm_uart0: cdc_acm_uart0 {
+		compatible = "zephyr,cdc-acm-uart";
+	};
+};
+
+/* The MCUboot slots and swap scratch shrink to make room for the
+ * persistent log partition; the settings partition stays untouched. */
+&slot0_partition {
+	reg = <0x00012000 0x0004e000>;
+};
+
+&slot1_partition {
+	reg = <0x00060000 0x0004e000>;
+};
+
+&scratch_partition {
+	reg = <0x000ae000 0x00004000>;
+};
+
+&flash0 {
+	log_partition: partition@b2000 {
+		compatible = "zephyr,mapped-partition";
+		label = "log-storage";
+		reg = <0x000b2000 0x0004a000>;
+	};
+};

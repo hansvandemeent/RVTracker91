@@ -1,0 +1,8 @@
+/* MCUboot is the root of trust and runs from the boot partition at 0x0.
+ * The thingy91_nrf9160 board DTS points the secure code partition at slot0,
+ * which would place MCUboot on top of the TF-M image. */
+/ {
+	chosen {
+		zephyr,code-partition = &boot_partition;
+	};
+};

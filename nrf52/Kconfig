@@ -1,0 +1,14 @@
+mainmenu "RVTracker nRF52840 companion"
+source "Kconfig.zephyr"
+
+menu "RVTracker nRF52840 companion"
+
+config APP_PAIRING_WINDOW_SECONDS
+	int "BLE pairing window opened by the PAIR command (seconds)"
+	range 10 3600
+	default 60
+	help
+	  How long new Bluetooth LE devices may pair after the PAIR terminal
+	  command. The window closes automatically.
+
+endmenu

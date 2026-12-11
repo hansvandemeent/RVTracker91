@@ -1,0 +1,144 @@
+# RVTracker for Thingy:91
+
+This repository contains two independently built applications for the original
+Nordic Thingy:91. The nRF9160 reads sensors and posts readings as JSON to a
+configurable HTTPS webhook over LTE. The nRF52840 runs the Bluetooth LE presence
+service, forwards the nRF9160 logs to its USB CDC serial port, and hosts a
+terminal for configuration commands.
+
+## Repository layout
+
+- `nrf91/`: nRF9160 tracker application, board overlay, and its sysbuild
+  settings.
+- `nrf52/`: nRF52840 companion application, board configuration, and its
+  bootloader settings.
+- `shared/`: the UART configuration protocol shared by both applications.
+
+![Block diagram of the Thingy:91: the nRF52840 with USB CDC, BLE and the
+stored log, the nRF9160 with the sensors, GNSS and LTE, the uart0 data link
+and uart1 console link between them, and the HTTPS
+webhook.](hardware-layout.png)
+
+The nRF9160 exchanges configuration, presence, and log messages with the
+nRF52840 on UART0 at 115200 baud. The nRF9160 also sends its logs over UART1;
+the nRF52840 forwards that output to its USB CDC serial port. The nRF52840
+sends its own logs to the nRF9160 over UART0, which re-logs them on its
+console, so one USB serial port shows logs from both chips. Enable DTR in the
+serial terminal; messages sent while the terminal is disconnected may be lost.
+
+## Terminal commands
+
+The USB CDC serial port accepts newline-terminated commands (press Enter after
+each command). `SETTINGS.md` describes every command in detail.
+
+- `HELP`: list the commands.
+- `SHOW`: print the current settings.
+- `APN <value>`: stage the LTE access point name; `APN` without a value
+  uses the network default.
+- `WEBHOOK <url>`: stage the HTTPS webhook URL; see `SETTINGS.md` for the
+  accepted format.
+- `FENCE <lat> <lon> <radius>`: stage the geofence centre in degrees and
+  radius in metres; `FENCE` without values clears the fence.
+- `TAG <name>`: store the advertised name of the BLE tag that keeps the
+  tracker disarmed; `TAG` without a value stops scanning.
+- `GPS <lat> <lon>`: simulate the position in degrees so the tracker uplinks
+  it without a GNSS search; bare `GPS` stops the simulation.
+- `DEBUGLOG 1|0`: deliver every log line when 1; when 0 only the LTE send
+  reasons and skipped-send warnings.
+- `SENSITIVITY 1-10`: movement threshold; 1 large movements and shocks,
+  10 little movements.
+- `SAVE`: validate the staged settings and save them on the nRF9160. The
+  command reports whether the nRF9160 confirmed the write to its flash.
+- `PAIR`: allow a new Bluetooth LE device to pair for a limited time (60
+  seconds by default). The six-digit pairing passkey is shown in the log.
+- `LOG`: print the stored log lines, oldest first.
+- `CLEARLOG`: erase the stored log lines.
+
+Settings are stored in the nRF9160's internal flash and survive normal resets
+and ordinary application flashing.
+
+## Status lights
+
+The Thingy:91 RGB LED and user button are connected to the nRF9160. The LED
+stays dark during normal operation, armed and disarmed alike. A short button
+press requests an environmental sample and shows the current indication
+brightly until the readings and the location have been delivered to the
+webhook. Errors always show bright red. The indications:
+
+- Red: error.
+- Solid green: idle.
+- Blinking yellow: connecting to LTE.
+- Solid yellow: LTE connected.
+- Blinking white: GNSS searching.
+- Solid white: GNSS fix.
+
+LTE-connected and GNSS-fix indications remain visible for at least two
+seconds even if the modem moves on. GNSS acquisition alternates with LTE
+uploads; see `SETTINGS.md` for timing.
+
+## Boot and ownership
+
+The two chips are flashed independently with an external debug probe; set the
+Thingy:91 SWD selection switch (SW2) to the chip being programmed before
+connecting the probe.
+
+- **nRF9160:** MCUboot verifies and loads TF-M and the signed non-secure
+  application. The modem library requires the `thingy91/nrf9160/ns` target.
+  MCUboot uses the board's default 420 KiB internal slots; the device settings
+  live in a 8 KiB sector at the end of the internal flash. The SDK example
+  signing keys are for development, not production security.
+- **nRF52840:** MCUboot uses the board's default internal slots. Replacing the
+  factory connectivity bridge firmware removes the USB-to-SWD bridge, so
+  program both chips with an external debug probe. The nRF52840 can still be
+  reflashed over USB through its MCUboot serial bootloader.
+
+Do not enable SPI3 on both chips: on the Thingy:91 it is wired to the
+accelerometers on the nRF9160 side. The nRF9160 application does not use the
+SPI bus unless an accelerometer is enabled with
+`CONFIG_APP_SENSOR_ACCELEROMETER`.
+
+The nRF9160 owns the shared peripherals it needs: the RGB LED (PWM0), the user
+button, the BME680 (I2C2), and both UARTs. UART0 carries inter-chip control
+messages and nRF52 logs to the nRF9160; UART1 carries nRF9160 log output back
+to the nRF52840 for USB CDC forwarding.
+
+The nRF52840 advertises a BLE service as `rvtracker91`. To enroll a phone, send
+`PAIR` on the terminal, then connect from a BLE app on the phone and enter
+the six-digit pairing passkey shown in the device log. Only an authenticated
+connection from a bonded device disarms the tracker. Pairing new devices is
+rejected outside the pairing window. A dedicated iPhone app is still needed
+for reliable background reconnection; iPhone Bluetooth Settings is not a
+general BLE scanner.
+
+The tracker starts armed and returns to armed when the trusted connection is
+lost, or when nRF52 presence reports stop. State changes are logged and queued
+for the webhook as an `armed` JSON field (1 or 0). The queue is held in RAM
+and has 32 entries, so a reset or a full queue can lose undelivered changes.
+
+## Build and flash
+
+The working baseline was built with nRF Connect SDK 3.4.x and its matching
+toolchain. From the repository root, in an SDK toolchain environment:
+
+```
+west build --sysbuild -b thingy91/nrf52840 -d nrf52/build nrf52
+west build --sysbuild -b thingy91/nrf9160/ns -d nrf91/build nrf91
+```
+
+Select the corresponding chip on the debugger (SW2) before each flash. For a
+previously provisioned device, flash the application and bootloader domains
+without rewriting UICR provisioning. For example:
+
+```
+west flash -d nrf52/build --domain mcuboot
+west flash -d nrf52/build --domain nrf52
+
+west flash -d nrf91/build --domain mcuboot
+west flash -d nrf91/build --domain nrf91
+```
+
+For a freshly erased device, the relevant first-stage bootloader must also be
+flashed. A normal page erase cannot replace existing UICR provisioning on the
+nRF9160; a recovery/full erase clears user flash and UICR, so only use it when
+reprovisioning is intended. The nRF52 and nRF91 builds must be flashed to
+their respective chips, never as one combined flash.

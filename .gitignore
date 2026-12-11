@@ -1,0 +1,13 @@
+# editors
+*.swp
+*~
+.DS_Store
+
+# build
+/build*/
+**/build/
+**/build_*/
+**/build-*/
+
+# local credentials
+/nrf52/secrets.conf
