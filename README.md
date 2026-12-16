@@ -17,7 +17,7 @@ terminal for configuration commands.
 ![Block diagram of the Thingy:91: the nRF52840 with USB CDC, BLE and the
 stored log, the nRF9160 with the sensors, GNSS and LTE, the uart0 data link
 and uart1 console link between them, and the HTTPS
-webhook.](hardware-layout.png)
+webhook.](docs/hardware-layout.png)
 
 The nRF9160 exchanges configuration, presence, and log messages with the
 nRF52840 on UART0 at 115200 baud. The nRF9160 also sends its logs over UART1;
@@ -29,13 +29,13 @@ serial terminal; messages sent while the terminal is disconnected may be lost.
 ## Terminal commands
 
 The USB CDC serial port accepts newline-terminated commands (press Enter after
-each command). `SETTINGS.md` describes every command in detail.
+each command). `docs/SETTINGS.md` describes every command in detail.
 
 - `HELP`: list the commands.
 - `SHOW`: print the current settings.
 - `APN <value>`: stage the LTE access point name; `APN` without a value
   uses the network default.
-- `WEBHOOK <url>`: stage the HTTPS webhook URL; see `SETTINGS.md` for the
+- `WEBHOOK <url>`: stage the HTTPS webhook URL; see `docs/SETTINGS.md` for the
   accepted format.
 - `FENCE <radius>`: stage the geofence radius in metres; the fence centre
   is learned from the tracker's own fixes. `FENCE` without a value clears
@@ -79,7 +79,7 @@ webhook. Errors always show bright red. The indications:
 
 LTE-connected and GNSS-fix indications remain visible for at least two
 seconds even if the modem moves on. GNSS acquisition alternates with LTE
-uploads; see `SETTINGS.md` for timing.
+uploads; see `docs/SETTINGS.md` for timing.
 
 ## Home Assistant
 
@@ -88,7 +88,7 @@ automation that receives the tracker's webhook POSTs and re-fires them as
 events, and template sensors for temperature, relative humidity, pressure,
 battery voltage, location, armed state and movement. The automation's
 webhook id lives in `home-assistant/secrets.yaml`, which is not committed,
-and must match the path of the saved URL (see `SETTINGS.md` for the payload
+and must match the path of the saved URL (see `docs/SETTINGS.md` for the payload
 formats). A dashboard built on those sensors shows the route on a map with
 a replay slider next to the current readings:
 
@@ -96,7 +96,23 @@ a replay slider next to the current readings:
 to Maarssendorp with numbered fixes and a 26 hour replay slider, tiles for
 the armed status (Forced), 23.6 °C temperature, 54 % relative humidity,
 1020 hPa pressure and a 4.4 V battery, and a footer counting 38 points over
-18.6 km from Tuesday 09:04 to Wednesday 08:39.](Home%20Assistant%20screen.png)
+18.6 km from Tuesday 09:04 to Wednesday 08:39.](docs/Home%20Assistant%20screen.png)
+
+The map is `home-assistant/trail-card.js`, a custom Lovelace card ("Trail
+card") that shows the location history of an entity with latitude and
+longitude attributes, such as the `RVTracker Location` sensor. It draws the
+trail on OpenStreetMap tiles from blue (oldest) to red (newest), with
+arrows for the direction of travel and a numbered dot per fix; the popup of
+a dot shows the time and, reverse-geocoded from OpenStreetMap, the street
+and city. The slider on the card picks how many hours of history to draw,
+up to `max_hours`, and the line below reports the point count, the total
+distance and the period. Fixes less accurate than `max_accuracy` (100 m by
+default) are skipped, as are points closer than `min_distance` (25 m by
+default) to the previous one. Install it as a JavaScript module resource:
+copy the file to `config/www/` and point a dashboard resource at
+`/local/trail-card.js`. The card ships a visual editor for its options
+(`entity`, `hours`, `max_hours`, `min_distance`, `max_accuracy`, `height`,
+`geocode`, `font_size`, `show_info`).
 
 ## Boot and ownership
 
