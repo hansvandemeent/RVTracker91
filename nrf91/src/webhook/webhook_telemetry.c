@@ -228,18 +228,17 @@ int webhook_telemetry_send_measurements(const struct device_config *config,
 	return post_json(config, body, length);
 }
 
-int webhook_telemetry_send_armed(const struct device_config *config, bool armed)
+int webhook_telemetry_send_armed(const struct device_config *config, char state)
 {
-	const struct sensor_measurement state[] = {
-		{ .name = "a", .value_milli = armed ? 1 : 0, .decimals = 0 },
-	};
-	char body[128];
-	size_t length = 0;
-	int err;
+	char body[32];
+	size_t length;
+	int n;
 
 	if (!config) return -EINVAL;
-	err = build_json(body, sizeof(body), state, ARRAY_SIZE(state), &length);
-	if (err) return err;
+	if (state != 'A' && state != 'D' && state != 'F') return -EINVAL;
+	n = snprintk(body, sizeof(body), "{\"a\":\"%c\"}", state);
+	if (n < 0 || (size_t)n >= sizeof(body)) return -EMSGSIZE;
+	length = (size_t)n;
 	return post_json(config, body, length);
 }
 

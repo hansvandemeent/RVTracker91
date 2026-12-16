@@ -41,13 +41,24 @@ static bool clock_session_synced;
 static int64_t clock_announced_day = -1;
 
 #define LOCATION_CHECK_INTERVAL_MS 300000LL
-#define ENVIRONMENT_SAMPLE_INTERVAL_MS 300000LL
+#define ENVIRONMENT_SAMPLE_INTERVAL_MS 900000LL
 #define ENVIRONMENT_FORCE_INTERVAL_MS 3600000LL
 #define LOCATION_FORCE_INTERVAL_MS 3600000LL
 #define LOCATION_FORCE_RETRY_INTERVAL_MS 300000LL
 #define LTE_RETRY_INTERVAL_MS 30000LL
 #define MOVEMENT_SEND_COOLDOWN_MS 300000LL
-#define LOCATION_CHANGE_METERS 100.0
+/* After a movement-triggered fix, further movement detections wait out
+ * this spacing before they trigger the next fix attempt. */
+#define MOVEMENT_FIX_COOLDOWN_MS 300000LL
+/* The periodic GNSS check keeps running this long after the last detected
+ * movement; a parked tracker skips it until something moves again. */
+#define GNSS_MOTION_WINDOW_MS 900000LL
+/* Automatic location sends wait out this spacing since the previous
+ * location; button presses and GPS simulations are not limited. */
+#define LOCATION_SEND_COOLDOWN_MS 300000LL
+/* A location is sent once per day even when the tracker has not moved;
+ * the heartbeat also runs while disarmed. */
+#define LOCATION_HEARTBEAT_INTERVAL_MS 86400000LL
 #define EARTH_RADIUS_METERS 6371000.0
 #define PI 3.14159265358979323846
 
@@ -186,37 +197,63 @@ static double location_distance_meters(const struct gnss_location *from,
 	return 2.0 * EARTH_RADIUS_METERS * asin(sqrt(a));
 }
 
-/* Forced runs (button, GPS simulation, or the hourly refresh) always send;
- * otherwise armed sends need the fence or the change filter to trigger. */
-static bool location_due(const char *forced_reason, bool armed, bool location_sent,
-			 const struct gnss_location *sent,
+/* Button presses and GPS simulations always send. Everything else
+ * follows the learned fence: the first fix anchors the fence, fixes
+ * inside it only send for the daily heartbeat, and a fix outside the
+ * fence is a breach that sends while armed and moves the fence centre
+ * to the new position. Without a fence the tracker is treated as
+ * inside one. The heartbeat also runs while disarmed and doubles as
+ * the first send after boot while nothing has been delivered yet. */
+static bool location_due(const char *forced_reason, bool armed, int64_t now,
 			 const struct device_config *config,
+			 struct gnss_location *fence_anchor,
+			 bool *fence_have_anchor,
+			 int64_t last_location_sent_ms,
 			 const struct gnss_location *fix,
 			 const char **reason)
 {
-	double fence_lat, fence_lon, fence_radius;
+	double fence_radius;
 
-	if (forced_reason) { *reason = forced_reason; return true; }
-	if (cfg_parse_fence(config->fence, &fence_lat, &fence_lon, &fence_radius)) {
-		struct gnss_location fence_center = {
-			.latitude_e6 = (int32_t)(fence_lat * 1000000.0),
-			.longitude_e6 = (int32_t)(fence_lon * 1000000.0),
-		};
-		if (armed && location_distance_meters(&fence_center, fix) > fence_radius) {
-			LOG_WRN("Location is outside the fence");
+	if (forced_reason &&
+	    (!strcmp(forced_reason, "button press") ||
+	     !strcmp(forced_reason, "GPS simulation"))) {
+		*reason = forced_reason;
+		return true;
+	}
+	bool fence_set = cfg_parse_fence(config->fence, &fence_radius);
+	if (fence_set && *fence_have_anchor) {
+		double distance = location_distance_meters(fence_anchor, fix);
+
+		if (distance <= fence_radius) {
+			LOG_INF("Location inside the fence: %d m from the centre",
+				(int)distance);
+		} else {
+			LOG_INF("Location outside the fence: %d m from the centre",
+				(int)distance);
+		}
+	}
+	/* Automatic sends wait out the spacing since the previous
+	 * location; only manual requests skip the wait. Nothing has
+	 * been delivered yet right after boot, so nothing waits. */
+	if (last_location_sent_ms &&
+	    now - last_location_sent_ms < LOCATION_SEND_COOLDOWN_MS) return false;
+	if (fence_set) {
+		if (!*fence_have_anchor) {
+			/* The first fix anchors the learned fence. */
+			*fence_anchor = *fix;
+			*fence_have_anchor = true;
+		} else if (location_distance_meters(fence_anchor, fix) >
+			   fence_radius && armed) {
+			/* A valid new position: report it and let the
+			 * fence follow the tracker. */
+			*fence_anchor = *fix;
 			*reason = "location out of fence";
 			return true;
 		}
-		return false;
 	}
-	if (!armed) return false;
-	if (!location_sent) { *reason = "first location"; return true; }
-	if (!IS_ENABLED(CONFIG_APP_GNSS_LOCATION_CHANGE_FILTER)) {
-		*reason = "location change filter disabled";
-		return true;
-	}
-	if (location_distance_meters(sent, fix) > LOCATION_CHANGE_METERS) {
-		*reason = "location moved over 100 m";
+	if (now - last_location_sent_ms >= LOCATION_HEARTBEAT_INTERVAL_MS) {
+		*reason = last_location_sent_ms ?
+			  "daily heartbeat" : "first location";
 		return true;
 	}
 	return false;
@@ -289,13 +326,14 @@ static void webhook_thread(void)
 	enum { MODEM_INIT, MODEM_SETUP, GNSS_START, GNSS_SEARCH, GNSS_END,
 	       LTE_START, LTE_WAIT, LTE_END } phase = MODEM_INIT;
 	struct device_config config;
-	struct gnss_location latest = {0}, sent = {0}, fix;
+	struct gnss_location latest = {0}, fix, fence_anchor = {0};
 	struct environmental_sample environment = {0}, environment_sent = {0};
 	struct sensor_vector_milli acceleration = {0}, acceleration_prev = {0};
 	bool have_fix = false, environment_delivered = false, environment_valid = false;
 	bool sample_pending = false, location_pending = false, location_forced = false;
-	bool location_sent = false, aborted = false;
-	bool session_environment = true, gnss_started = false;
+	bool aborted = false;
+	bool fence_have_anchor = false;
+	bool session_environment = true, gnss_started = false, fix_this_cycle = false;
 	bool environment_skip_warned = false, location_skip_warned = false;
 	bool button_send_active = false;
 	bool have_acceleration = false, movement_active = false, moved_latched = false;
@@ -304,21 +342,22 @@ static void webhook_thread(void)
 	bool last_armed = true;
 	int64_t deadline = 0, next_action = 0, next_cycle = 0, next_sample = 0;
 	int64_t next_location_force = 0, last_environment_sent = 0, next_armed_retry = 0;
-	int64_t next_lte_retry = 0, moved_cooldown_until = 0;
+	int64_t next_lte_retry = 0, moved_cooldown_until = 0, last_movement_ms = 0;
+	int64_t movement_fix_cooldown_until = 0, last_location_sent_ms = 0;
 	int err;
 	lte_lc_register_handler(lte_handler);
 	while (true) {
 		int64_t now = k_uptime_get();
-		bool pending_armed_value;
+		char pending_armed_state;
 		bool armed_update_pending = now >= next_armed_retry &&
-			armed_state_pending(&pending_armed_value);
+			armed_state_pending(&pending_armed_state);
 		if (config_store_get(&config) != 0) { k_sleep(K_SECONDS(5)); continue; }
 		bool armed = armed_state_is_armed();
 		if (armed != last_armed) {
 			last_armed = armed;
 			/* An armed-state change re-checks the fence and takes
 			 * a fresh sensor reading right away instead of
-			 * waiting out the five-minute sample interval. */
+			 * waiting out the fifteen-minute sample interval. */
 			next_cycle = 0;
 			next_sample = 0;
 		}
@@ -348,8 +387,19 @@ static void webhook_thread(void)
 						 "GPS simulation" : "button press";
 		}
 		if (now >= next_location_force) {
-			if (armed) {
-				if (!location_forced) location_forced_reason = "hourly refresh";
+			bool heartbeat_due =
+				now - last_location_sent_ms >=
+				LOCATION_HEARTBEAT_INTERVAL_MS;
+
+			/* While armed the hourly refresh takes a fix so
+			 * the fence check runs; while disarmed only the
+			 * daily heartbeat still wakes the GNSS up. */
+			if (armed || heartbeat_due) {
+				if (!location_forced) {
+					location_forced_reason =
+						armed ? "hourly refresh"
+						      : "daily heartbeat";
+				}
 				location_forced = true;
 			} else if (!location_skip_warned) {
 				LOG_WRN("Disarmed: LTE location transmission skipped");
@@ -374,6 +424,8 @@ static void webhook_thread(void)
 					reason = "environment out of bounds";
 				else if (now - last_environment_sent >= ENVIRONMENT_FORCE_INTERVAL_MS)
 					reason = "hourly refresh";
+				else
+					LOG_INF("Environment within limits");
 				/* Disarmed sends only on a button press;
 				 * timed triggers run while armed. */
 				if (reason && !requested && !armed) {
@@ -417,15 +469,22 @@ static void webhook_thread(void)
 					/* Movement makes the position due right
 					 * away: a fresh GNSS fix starts on the
 					 * next pass instead of waiting out the
-					 * five-minute cycle; the fence and
-					 * change filters still decide whether
-					 * the location is sent. */
-					if (!location_forced) {
-						location_forced_reason = "movement";
-						location_forced = true;
+					 * five-minute cycle; the fence rules
+					 * still decide whether the location is
+					 * sent. Bursts within five minutes of
+					 * the previous movement-triggered fix
+					 * wait out the spacing instead of
+					 * starting yet another attempt. */
+					if (now >= movement_fix_cooldown_until) {
+						movement_fix_cooldown_until =
+							now + MOVEMENT_FIX_COOLDOWN_MS;
+						if (!location_forced) {
+							location_forced_reason = "movement";
+							location_forced = true;
+						}
+						next_cycle = 0;
+						next_action = 0;
 					}
-					next_cycle = 0;
-					next_action = 0;
 					/* Movements keep logging; the uplink
 					 * waits out the cooldown since the
 					 * previous moved send. */
@@ -448,6 +507,10 @@ static void webhook_thread(void)
 			acceleration_prev = acceleration;
 			have_acceleration = true;
 		}
+		/* Ongoing movement keeps the motion window open; the
+		 * periodic GNSS check waits again once the movement has
+		 * been quiet for the window. */
+		if (!err && movement_active) last_movement_ms = now;
 		/* The button press keeps the LED bright until both the
 		 * environment and the location have been delivered. */
 		if (button_send_active && !sample_pending && !location_pending &&
@@ -473,6 +536,7 @@ static void webhook_thread(void)
 			phase = GNSS_START;
 			break;
 		case GNSS_START:
+			fix_this_cycle = false;
 			/* The environment upload goes first; the GNSS fix is
 			 * attempted afterwards in its own session. Armed-state
 			 * changes and movement alerts ride along with the
@@ -482,10 +546,11 @@ static void webhook_thread(void)
 				phase = LTE_START;
 				break;
 			}
-			/* The GNSS fix is re-checked on every cycle in both
-			 * states so the log stays independent of the armed
-			 * state; while armed the fix also drives the fence
-			 * check. */
+			/* The GNSS fix is re-checked every cycle in both
+			 * states while the movement detector has been active
+			 * within the motion window, so the log stays
+			 * independent of the armed state; while armed the fix
+			 * also drives the fence check. */
 			if (!location_forced && now < next_cycle) {
 				next_action = next_cycle;
 				if ((sample_pending || armed_update_pending ||
@@ -499,15 +564,34 @@ static void webhook_thread(void)
 			if (simulated_location_get(&fix)) {
 				latest = fix;
 				have_fix = true;
+				fix_this_cycle = true;
 				const char *reason;
 				if (!location_pending &&
-				    location_due(location_forced_reason, armed, location_sent,
-						 &sent, &config, &latest, &reason)) {
+				    location_due(location_forced_reason, armed, now,
+						 &config, &fence_anchor,
+						 &fence_have_anchor,
+						 last_location_sent_ms,
+						 &latest, &reason)) {
 					LOG_INF("LTE location send: %s", reason);
 					location_pending = true;
 				}
 				next_cycle = now + LOCATION_CHECK_INTERVAL_MS;
 				phase = GNSS_END;
+				break;
+			}
+			/* A parked tracker cannot change position without the
+			 * accelerometer noticing, so with the movement detector
+			 * quiet for the whole motion window the periodic search
+			 * is skipped and re-armed for the next interval;
+			 * movement, the button, the simulation, and the hourly
+			 * refresh force a fix regardless. */
+			if (!location_forced &&
+			    now - last_movement_ms >= GNSS_MOTION_WINDOW_MS) {
+				next_cycle = now + LOCATION_CHECK_INTERVAL_MS;
+				next_action = next_cycle;
+				if ((sample_pending || armed_update_pending ||
+				     moved_pending) && next_lte_retry < next_action)
+					next_action = next_lte_retry;
 				break;
 			}
 			err = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_ACTIVATE_GNSS);
@@ -533,10 +617,14 @@ static void webhook_thread(void)
 			if (simulated_location_get(&fix)) {
 				latest = fix;
 				have_fix = true;
+				fix_this_cycle = true;
 				const char *reason;
 				if (!location_pending &&
-				    location_due(location_forced_reason, armed, location_sent,
-						 &sent, &config, &latest, &reason)) {
+				    location_due(location_forced_reason, armed, now,
+						 &config, &fence_anchor,
+						 &fence_have_anchor,
+						 last_location_sent_ms,
+						 &latest, &reason)) {
 					LOG_INF("LTE location send: %s", reason);
 					location_pending = true;
 				}
@@ -546,10 +634,14 @@ static void webhook_thread(void)
 			if (gnss_location_get(&fix)) {
 				latest = fix;
 				have_fix = true;
+				fix_this_cycle = true;
 				const char *reason;
 				if (!location_pending &&
-				    location_due(location_forced_reason, armed, location_sent,
-						 &sent, &config, &latest, &reason)) {
+				    location_due(location_forced_reason, armed, now,
+						 &config, &fence_anchor,
+						 &fence_have_anchor,
+						 last_location_sent_ms,
+						 &latest, &reason)) {
 					LOG_INF("LTE location send: %s", reason);
 					location_pending = true;
 				}
@@ -576,10 +668,14 @@ static void webhook_thread(void)
 			if (err) { LOG_WRN("GNSS deactivation failed: %d", err); next_action = now + 5000; break; }
 			if (location_forced && !aborted) {
 				/* Without a fix this cycle, retry soon
-				 * instead of waiting out the hour; an
-				 * aborted search keeps the request owed
-				 * for the restart afterwards. */
-				next_location_force = now + (location_pending ?
+				 * instead of waiting out the hour; a fix
+				 * with nothing to send still completed the
+				 * check and waits out the hour like a
+				 * delivered one; an aborted search keeps
+				 * the request owed for the restart
+				 * afterwards. */
+				next_location_force = now +
+					(location_pending || fix_this_cycle ?
 					LOCATION_FORCE_INTERVAL_MS :
 					LOCATION_FORCE_RETRY_INTERVAL_MS);
 				location_forced = false;
@@ -629,10 +725,13 @@ static void webhook_thread(void)
 			if (active_apn[0] && strcmp(active_apn, config.apn)) { phase = LTE_END; break; }
 			if (webhook_ready(&config)) {
 				while (k_uptime_get() >= next_armed_retry &&
-				       armed_state_pending(&pending_armed_value)) {
+				       armed_state_pending(&pending_armed_state)) {
 					LOG_INF("LTE armed state send: %s",
-						pending_armed_value ? "armed" : "disarmed");
-					err = webhook_telemetry_send_armed(&config, pending_armed_value);
+						pending_armed_state == 'F' ? "force armed" :
+						pending_armed_state == 'A' ? "armed" :
+									    "disarmed");
+					err = webhook_telemetry_send_armed(&config,
+						pending_armed_state);
 					if (err) {
 						LOG_WRN("Webhook armed state uplink failed: %d", err);
 						next_armed_retry = k_uptime_get() + 30000;
@@ -670,8 +769,7 @@ static void webhook_thread(void)
 					err = webhook_telemetry_send_location(&config,
 							latest.latitude_e6, latest.longitude_e6);
 					if (!err) {
-						sent = latest;
-						location_sent = true;
+						last_location_sent_ms = k_uptime_get();
 						location_pending = false;
 					} else {
 						LOG_WRN("Webhook GNSS uplink failed: %d", err);

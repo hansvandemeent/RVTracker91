@@ -18,6 +18,7 @@ LOG_MODULE_REGISTER(companion, CONFIG_LOG_DEFAULT_LEVEL);
 #include <string.h>
 #include "usb_console.h"
 #include "config_cmd.h"
+#include "force_arm.h"
 #include "nrf91_uart.h"
 #include "sensitivity.h"
 #include "../../shared/config_wire.h"
@@ -60,15 +61,22 @@ static void report_thread(void)
 #endif
 		if (tick++ % 3 == 0) {
 			char sensitivity_line[16];
+			char force_line[10];
 
 			nrf91_uart_send("CFGGET\n");
 			/* The periodic repeat re-syncs the sensitivity after
 			 * an nRF9160 restart; the value also goes on every
-			 * SENSITIVITY command. */
+			 * SENSITIVITY command. The force-arm override rides
+			 * the same cadence so both chips agree after either
+			 * one restarts. */
 			int len = snprintk(sensitivity_line, sizeof(sensitivity_line),
 					   "SENS|%u\n", sensitivity_get());
 			if (len > 0 && len < sizeof(sensitivity_line))
 				nrf91_uart_send(sensitivity_line);
+			len = snprintk(force_line, sizeof(force_line),
+				       "FARM|%u\n", force_arm_get() ? 1U : 0U);
+			if (len > 0 && len < sizeof(force_line))
+				nrf91_uart_send(force_line);
 		}
 		k_sleep(K_SECONDS(2));
 	}

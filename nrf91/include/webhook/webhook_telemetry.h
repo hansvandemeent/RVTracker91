@@ -15,8 +15,8 @@ int webhook_telemetry_send_measurements(const struct device_config *config,
 					const struct sensor_measurement *measurements,
 					size_t count);
 
-/** Post {"type":"a","a":0|1}. */
-int webhook_telemetry_send_armed(const struct device_config *config, bool armed);
+/** Post {"a":"A"} armed, {"a":"D"} disarmed, {"a":"F"} force armed. */
+int webhook_telemetry_send_armed(const struct device_config *config, char state);
 
 /** Post {"type":"location","lat":<deg>,"lon":<deg>}. */
 int webhook_telemetry_send_location(const struct device_config *config,

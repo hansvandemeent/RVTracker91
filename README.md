@@ -37,14 +37,19 @@ each command). `SETTINGS.md` describes every command in detail.
   uses the network default.
 - `WEBHOOK <url>`: stage the HTTPS webhook URL; see `SETTINGS.md` for the
   accepted format.
-- `FENCE <lat> <lon> <radius>`: stage the geofence centre in degrees and
-  radius in metres; `FENCE` without values clears the fence.
+- `FENCE <radius>`: stage the geofence radius in metres; the fence centre
+  is learned from the tracker's own fixes. `FENCE` without a value clears
+  the fence.
 - `TAG <name>`: store the advertised name of the BLE tag that keeps the
   tracker disarmed; `TAG` without a value stops scanning.
-- `GPS <lat> <lon>`: simulate the position in degrees so the tracker uplinks
-  it without a GNSS search; bare `GPS` stops the simulation.
+- `FORCEARM 1|0`: force the armed state; Bluetooth switches off while
+  forced and presence reports cannot disarm the tracker. Bare `FORCEARM`
+  shows the current state.
+- `GPS <lat> <lon>`: simulate the position in degrees, replacing the GNSS
+  search; the simulated position follows the same send rules as a fix. Bare
+  `GPS` stops the simulation.
 - `DEBUGLOG 1|0`: deliver every log line when 1; when 0 only the LTE send
-  reasons and skipped-send warnings.
+  reasons, skipped-send warnings and inside-the-fence fix notes.
 - `SENSITIVITY 1-10`: movement threshold; 1 large movements and shocks,
   10 little movements.
 - `SAVE`: validate the staged settings and save them on the nRF9160. The
@@ -75,6 +80,23 @@ webhook. Errors always show bright red. The indications:
 LTE-connected and GNSS-fix indications remain visible for at least two
 seconds even if the modem moves on. GNSS acquisition alternates with LTE
 uploads; see `SETTINGS.md` for timing.
+
+## Home Assistant
+
+`home-assistant/rvtracker.yaml` holds a ready-made configuration: an
+automation that receives the tracker's webhook POSTs and re-fires them as
+events, and template sensors for temperature, relative humidity, pressure,
+battery voltage, location, armed state and movement. The automation's
+webhook id lives in `home-assistant/secrets.yaml`, which is not committed,
+and must match the path of the saved URL (see `SETTINGS.md` for the payload
+formats). A dashboard built on those sensors shows the route on a map with
+a replay slider next to the current readings:
+
+![Home Assistant dashboard for the tracker: a map of a route from Breukelen
+to Maarssendorp with numbered fixes and a 26 hour replay slider, tiles for
+the armed status (Forced), 23.6 °C temperature, 54 % relative humidity,
+1020 hPa pressure and a 4.4 V battery, and a footer counting 38 points over
+18.6 km from Tuesday 09:04 to Wednesday 08:39.](Home%20Assistant%20screen.png)
 
 ## Boot and ownership
 
@@ -112,7 +134,8 @@ general BLE scanner.
 
 The tracker starts armed and returns to armed when the trusted connection is
 lost, or when nRF52 presence reports stop. State changes are logged and queued
-for the webhook as an `armed` JSON field (1 or 0). The queue is held in RAM
+for the webhook as an `armed` JSON field: `A` armed, `D` disarmed, `F` force
+armed. The queue is held in RAM
 and has 32 entries, so a reset or a full queue can lose undelivered changes.
 
 ## Build and flash

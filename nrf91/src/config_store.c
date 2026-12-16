@@ -71,6 +71,20 @@ int config_store_init(void)
 		return 0;
 	}
 	saved = candidate;
+	/* Older firmware stored the fence as "lat,lon,radius"; the centre
+	 * is learned from fixes now, so only the radius survives. */
+	if (saved.value.fence[0] && !cfg_parse_fence(saved.value.fence, NULL)) {
+		double latitude, longitude, radius;
+
+		if (cfg_parse_fence_legacy(saved.value.fence, &latitude,
+					   &longitude, &radius)) {
+			snprintk(saved.value.fence, sizeof(saved.value.fence),
+				 "%d", (int)radius);
+		} else {
+			saved.value.fence[0] = '\0';
+		}
+		nvs_write(&store, CONFIG_NVS_ID, &saved, sizeof(saved));
+	}
 	memset(&candidate, 0, sizeof(candidate));
 	storage_ready = true;
 	return 0;
@@ -146,7 +160,7 @@ bool config_store_handle_line(char *line)
 	    (!candidate.value.apn[0] || cfg_valid_hostname(candidate.value.apn)) &&
 	    cfg_valid_webhook_url(candidate.value.webhook_url) &&
 	    (!candidate.value.fence[0] ||
-	     cfg_parse_fence(candidate.value.fence, NULL, NULL, NULL))) {
+	     cfg_parse_fence(candidate.value.fence, NULL))) {
 		int ret = nvs_write(&store, CONFIG_NVS_ID, &candidate, sizeof(candidate));
 		if (ret >= 0) {
 			k_mutex_lock(&config_lock, K_FOREVER);

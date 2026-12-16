@@ -18,6 +18,9 @@ void ble_log_terminal_feed(const char *text);
 /* Stops streaming to a connection that went away. */
 void ble_log_disconnected(struct bt_conn *conn);
 
+/* Drops the stream subscriber before the Bluetooth stack goes down. */
+void ble_log_suspend(void);
+
 /* Standard Nordic UART Service UUIDs; the TX characteristic carries the
  * log stream so generic NUS terminal apps work unchanged. */
 #define BLE_LOG_NUS_SERVICE_UUID \

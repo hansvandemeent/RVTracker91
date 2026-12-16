@@ -7,7 +7,8 @@
 #                                           relative humidity in %, pressure
 #                                           in Pa, battery voltage in V
 #   {"lat":52.0905,"lon":5.1214}            location in degrees
-#   {"a":1}                                 1 = armed, 0 = disarmed
+#   {"a":"A"}                               A = armed, D = disarmed,
+#                                           F = force armed
 #   {"m":1}                                 movement detected
 #
 # A payload without a field leaves the corresponding sensor unchanged, so
@@ -87,11 +88,13 @@ template:
           latitude: "{{ p.lat if 'lat' in p else this.attributes.latitude }}"
           longitude: "{{ p.lon if 'lon' in p else this.attributes.longitude }}"
 
-    binary_sensor:
       - name: RVTracker Armed
         unique_id: rvtracker_armed
-        state: "{{ (p.a | int == 1) if 'a' in p else (this.state == 'on') }}"
+        state: >-
+          {{ {'A': 'Armed', 'D': 'Disarmed', 'F': 'Forced'}.get(p.a, this.state)
+             if 'a' in p else this.state }}
 
+    binary_sensor:
       - name: RVTracker Moved
         unique_id: rvtracker_moved
         device_class: motion

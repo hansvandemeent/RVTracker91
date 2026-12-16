@@ -97,10 +97,25 @@ static inline bool cfg_hex_encode(char *dst, size_t capacity, const char *src)
 	return true;
 }
 
-/* Parses "lat,lon,radius" with decimal degrees and a positive radius in metres.
- * Output pointers may be NULL to only validate the text. */
-static inline bool cfg_parse_fence(const char *text, double *latitude,
-				   double *longitude, double *radius)
+/* Parses a fence radius in metres: a positive whole number up to 10000000.
+ * Output pointer may be NULL to only validate the text. */
+static inline bool cfg_parse_fence(const char *text, double *radius)
+{
+	double rad = 0.0;
+	const char *p = text;
+
+	if (*p < '0' || *p > '9') return false;
+	while (*p >= '0' && *p <= '9') rad = rad * 10.0 + (*p++ - '0');
+	if (*p || rad <= 0.0 || rad > 10000000.0) return false;
+	if (radius) *radius = rad;
+	return true;
+}
+
+/* Parses the previous "lat,lon,radius" format with decimal degrees and a
+ * positive radius in metres; used only to migrate settings stored by older
+ * firmware. Output pointers may be NULL to only validate the text. */
+static inline bool cfg_parse_fence_legacy(const char *text, double *latitude,
+					  double *longitude, double *radius)
 {
 	double lat, lon, rad;
 

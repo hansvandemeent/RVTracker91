@@ -14,10 +14,14 @@
 
 #include "ble.h"
 #include "ble_log.h"
+#include "force_arm.h"
 
 LOG_MODULE_REGISTER(ble, CONFIG_LOG_DEFAULT_LEVEL);
 
 static atomic_t pairing_allowed;
+/* Force arm keeps the whole Bluetooth stack down; while it is set nothing
+ * restarts the radio work behind the suspend. */
+static bool suspended;
 
 /* The tracker disarms while a BLE tag with the configured name shows up in
  * nearby advertisements; Find My style tags advertise every few seconds. */
@@ -146,6 +150,7 @@ static int tag_scan_start(void)
 
 static void tag_scan_restart(void)
 {
+	if (suspended) return;
 	if (presence_scan_needed() && !atomic_get(&tag_scanning)) (void)tag_scan_start();
 }
 
@@ -161,6 +166,7 @@ int ble_tag_set(const char *name)
 		}
 		strcpy(tag_name, name);
 		atomic_set(&tag_last_seen, 0);
+		if (suspended) return 0;
 		return tag_scan_start();
 	}
 	(void)settings_delete("rvtracer/tag");
@@ -238,6 +244,10 @@ static K_WORK_DELAYABLE_DEFINE(pairing_window_work, pairing_window_expire);
 
 void ble_pairing_open(void)
 {
+	if (suspended) {
+		LOG_WRN("BLE pairing rejected: Bluetooth is off");
+		return;
+	}
 	if (atomic_set(&pairing_allowed, 1) != 1) {
 		LOG_INF("BLE pairing enabled for %d seconds",
 			CONFIG_APP_PAIRING_WINDOW_SECONDS);
@@ -267,6 +277,7 @@ static K_WORK_DELAYABLE_DEFINE(advertise_work, advertise);
 static void advertise(struct k_work *work)
 {
 	ARG_UNUSED(work);
+	if (suspended) return;
 	int ret = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, advertisement,
 				  ARRAY_SIZE(advertisement), scan_response,
 				  ARRAY_SIZE(scan_response));
@@ -294,7 +305,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	}
 	if (err) {
 		LOG_WRN("BLE connection failed: %u", err);
-		(void)k_work_reschedule(&advertise_work, K_SECONDS(2));
+		if (!suspended) (void)k_work_reschedule(&advertise_work, K_SECONDS(2));
 	} else {
 		int ret = bt_conn_set_security(conn, BT_SECURITY_L3);
 		LOG_INF("BLE connected; authenticating");
@@ -314,7 +325,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		return;
 	}
 	LOG_INF("BLE disconnected: %u", reason);
-	(void)k_work_reschedule(&advertise_work, K_SECONDS(2));
+	if (!suspended) (void)k_work_reschedule(&advertise_work, K_SECONDS(2));
 }
 
 /* The identity address lets the tracker recognise the phone in nearby
@@ -397,6 +408,63 @@ static struct bt_conn_auth_info_cb auth_info_callbacks = {
 	.pairing_complete = pairing_complete,
 };
 
+/* Force arm keeps the whole Bluetooth stack down: stop the advertising,
+ * scanning, and connection work first so nothing reschedules behind the
+ * disable, then turn the controller off. */
+int ble_suspend(void)
+{
+	int err;
+
+	suspended = true;
+	(void)k_work_cancel_delayable(&advertise_work);
+	(void)bt_le_adv_stop();
+	if (atomic_get(&tag_scanning)) {
+		atomic_clear(&tag_scanning);
+		(void)bt_le_scan_stop();
+	}
+	if (tag_conn) {
+		struct bt_conn *conn = tag_conn;
+
+		/* The disconnect completion runs the phone path from here on;
+		 * our create reference goes with it. */
+		tag_conn = NULL;
+		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		bt_conn_unref(conn);
+	}
+	ble_log_suspend();
+	err = bt_disable();
+	if (err) {
+		LOG_WRN("Bluetooth disable failed: %d", err);
+		return err;
+	}
+	LOG_INF("Bluetooth off: force arm is on");
+	return 0;
+}
+
+/* Bringing Bluetooth back re-enables the controller and reloads the
+ * settings: the disable clears the in-RAM identity and bond keys. */
+int ble_resume(void)
+{
+	int err;
+
+	if (!suspended) return 0;
+	suspended = false;
+	err = bt_enable(NULL);
+	if (err) {
+		LOG_WRN("Bluetooth enable failed: %d", err);
+		return err;
+	}
+	err = settings_load();
+	if (err) {
+		LOG_WRN("Settings reload failed: %d", err);
+		return err;
+	}
+	if (presence_scan_needed()) (void)tag_scan_start();
+	(void)k_work_reschedule(&advertise_work, K_NO_WAIT);
+	LOG_INF("Bluetooth on: force arm is off");
+	return 0;
+}
+
 int ble_init(void)
 {
 	int ret;
@@ -426,6 +494,12 @@ int ble_init(void)
 	bt_le_scan_cb_register(&tag_scan_cb);
 	ret = settings_load();
 	if (ret) return ret;
+	if (force_arm_get()) {
+		/* The stored override keeps Bluetooth down from boot on;
+		 * the stack came up only to load its settings. */
+		(void)ble_suspend();
+		return 0;
+	}
 	if (presence_scan_needed()) (void)tag_scan_start();
 	(void)k_work_reschedule(&advertise_work, K_NO_WAIT);
 	return 0;

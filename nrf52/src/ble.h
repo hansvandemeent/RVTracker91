@@ -23,5 +23,11 @@ bool ble_phone_key_get(int index, char *buffer, size_t length);
 /* True while the configured tag is connected or was seen in the last 30
  * seconds. */
 bool ble_tag_present(void);
+/* Force arm keeps the whole Bluetooth stack down: suspend stops the
+ * advertising, scanning, and connection work, then disables the controller.
+ * Resume re-enables it and reloads the settings, because the disable clears
+ * the in-RAM identity and bond keys. */
+int ble_suspend(void);
+int ble_resume(void);
 
 #endif

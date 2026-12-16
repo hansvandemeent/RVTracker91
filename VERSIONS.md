@@ -26,3 +26,14 @@ First documented release of the RVTracker91 firmware.
   `SETTINGS.md`.
 - Home Assistant webhook automation and sensor templates in
   `home-assistant/rvtracker.yaml`.
+
+## 1.1.0
+
+- nRF9160: the BME680 is sampled every fifteen minutes instead of five; a
+  sample that stays within the bounds is logged as `Environment within
+  limits` (delivered only with `DEBUGLOG 1`), and a fix that lands outside
+  the learned fence logs its distance from the centre like an inside fix.
+- nRF52840: the quiet-mode gate delivers the outside-the-fence fix notes
+  alongside the inside ones.
+- README: a Home Assistant section with a dashboard screenshot; see
+  `home-assistant/rvtracker.yaml`.

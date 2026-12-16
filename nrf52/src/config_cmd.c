@@ -13,6 +13,7 @@
 #include "../../shared/wall_clock.h"
 #include "config_cmd.h"
 #include "debug_log.h"
+#include "force_arm.h"
 #include "log_store.h"
 #include "nrf91_uart.h"
 #include "sensitivity.h"
@@ -52,12 +53,14 @@ static void print_help(void)
 		"  APN <value>       LTE access point name; APN without a value\n"
 		"                    uses the network default\n"
 		"  WEBHOOK <url>     HTTPS webhook URL, https://host/path\n"
-		"  FENCE <lat> <lon> <radius>\n"
-		"                    geofence centre in degrees and radius in metres;\n"
-		"                    FENCE without values clears the fence\n"
+		"  FENCE <radius>    fence radius in metres; the centre is\n"
+		"                    learned from the tracker's fixes; FENCE\n"
+		"                    without a value clears the fence\n"
 		"  TAG <name>        nearby BLE tag's advertised name; the tracker\n"
 		"                    disarms while the tag or a paired phone is\n"
 		"                    seen. TAG without a value stops scanning\n"
+		"  FORCEARM 1|0      force the armed state; Bluetooth is off while\n"
+		"                    forced. FORCEARM without a value shows the state\n"
 		"  GPS <lat> <lon>   simulate the position in degrees; no GNSS search\n"
 		"  GPS               stop simulating; use GNSS again\n"
 		"  DEBUGLOG 1|0      deliver every log line when 1; when 0 only the\n"
@@ -101,6 +104,9 @@ static void print_staged(void)
 #endif
 	len = snprintk(line, sizeof(line), "Debug log: %s\n",
 		       debug_log_enabled() ? "on" : "off");
+	if (len > 0 && len < sizeof(line)) usb_console_write(line);
+	len = snprintk(line, sizeof(line), "Force arm: %s\n",
+		       force_arm_get() ? "on" : "off");
 	if (len > 0 && len < sizeof(line)) usb_console_write(line);
 	len = snprintk(line, sizeof(line), "Sensitivity: %u\n", sensitivity_get());
 	if (len > 0 && len < sizeof(line)) usb_console_write(line);
@@ -198,20 +204,11 @@ static void execute_command(char *line)
 			usb_console_write("OK: fence cleared; SAVE removes it\n");
 			return;
 		}
-		char fence[CFG_FENCE_SIZE];
-		size_t out = 0;
-		bool fits = true;
-
-		for (const char *p = value; *p; p++) {
-			if (out + 1 >= sizeof(fence)) { fits = false; break; }
-			fence[out++] = *p == ' ' ? ',' : *p;
-		}
-		fence[out] = '\0';
-		if (!fits || !cfg_parse_fence(fence, NULL, NULL, NULL)) {
-			usb_console_write("ERROR: use FENCE <lat> <lon> <radius>, e.g. FENCE 52.1 5.1 200\n");
+		if (!cfg_parse_fence(value, NULL)) {
+			usb_console_write("ERROR: use FENCE <radius> in metres, e.g. FENCE 200\n");
 			return;
 		}
-		strcpy(staged.fence, fence);
+		strcpy(staged.fence, value);
 		usb_console_write("OK: fence staged; use SAVE to store it\n");
 		return;
 	}
@@ -236,6 +233,39 @@ static void execute_command(char *line)
 		return;
 	}
 #endif
+	if ((value = command_value(line, "FORCEARM")) != NULL) {
+		bool on;
+		int ret;
+
+		if (!value[0]) {
+			int len = snprintk(tx_line, sizeof(tx_line),
+					   "Force arm: %s\n",
+					   force_arm_get() ? "on" : "off");
+			if (len > 0 && len < sizeof(tx_line)) usb_console_write(tx_line);
+			return;
+		}
+		if (strcmp(value, "0") == 0) on = false;
+		else if (strcmp(value, "1") == 0) on = true;
+		else {
+			usb_console_write("ERROR: use FORCEARM 1 or FORCEARM 0\n");
+			return;
+		}
+		ret = force_arm_set(on);
+		if (ret == -EIO) {
+			usb_console_write("ERROR: the force arm setting could not be stored\n");
+			return;
+		}
+		int len = snprintk(tx_line, sizeof(tx_line), on ?
+			"OK: force armed; Bluetooth is off and the tracker stays armed\n" :
+			"OK: force arm off; BLE presence decides arming again\n");
+		if (len > 0 && len < sizeof(tx_line)) usb_console_write(tx_line);
+		if (ret) {
+			len = snprintk(tx_line, sizeof(tx_line),
+				       "WARNING: the Bluetooth change failed (%d)\n", ret);
+			if (len > 0 && len < sizeof(tx_line)) usb_console_write(tx_line);
+		}
+		return;
+	}
 	if ((value = command_value(line, "DEBUGLOG")) != NULL) {
 		bool on;
 
@@ -305,7 +335,7 @@ static void execute_command(char *line)
 		}
 		if ((staged.apn[0] && !cfg_valid_hostname(staged.apn)) ||
 		    !cfg_valid_webhook_url(staged.webhook_url) ||
-		    (staged.fence[0] && !cfg_parse_fence(staged.fence, NULL, NULL, NULL))) {
+		    (staged.fence[0] && !cfg_parse_fence(staged.fence, NULL))) {
 			usb_console_write("ERROR: invalid APN, webhook URL or fence; use SHOW\n");
 			return;
 		}
@@ -321,6 +351,10 @@ static void execute_command(char *line)
 	}
 	if (strcmp(line, "PAIR") == 0) {
 #if defined(CONFIG_BT)
+		if (force_arm_get()) {
+			usb_console_write("ERROR: Bluetooth is off; use FORCEARM 0 first\n");
+			return;
+		}
 		ble_pairing_open();
 		usb_console_write("OK: BLE pairing enabled for a limited time\n");
 #else

@@ -135,9 +135,14 @@ static const char *const reason_markers[] = {
 	"LTE location send:",
 	"LTE armed state send:",
 	"LTE moved send:",
+	/* A fence fix that sends nothing still explains the decision. */
+	"Location inside the fence:",
+	"Location outside the fence:",
 	"transmission skipped",
 	/* Pairing needs its passkey on the terminal; there is no display. */
 	"BLE pairing",
+	/* Force arm changes are security relevant and need no display. */
+	"Force arm",
 	/* Clock sync results decide whether timestamps are wall time. */
 	"date/time",
 };

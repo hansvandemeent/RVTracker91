@@ -142,6 +142,11 @@ void ble_log_disconnected(struct bt_conn *conn)
 	}
 }
 
+void ble_log_suspend(void)
+{
+	subscriber_set(NULL, false);
+}
+
 /* Blocking only on the controller's buffers and never on the peer: the
  * notification goes out with the next connection event. A stalled phone
  * back-pressures into the retry cap and the rest of the line is dropped. */

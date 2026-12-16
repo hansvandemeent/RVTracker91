@@ -12,28 +12,35 @@ ASCII. Saving requires a valid webhook URL; the APN and fence are optional.
 - `APN <apn>` — stages the access point name. `APN` without a value clears
   the staged APN so the network default is used.
 - `WEBHOOK <url>` — stages the webhook URL; a value is required.
-- `FENCE <lat> <lon> <radius>` — stages the geofence in degrees and metres,
-  for example `FENCE 52.1 5.1 200`. `FENCE` without values clears the staged
-  fence.
+- `FENCE <radius>` — stages the geofence radius in metres, for example
+  `FENCE 200`. The centre is not configured: the tracker learns it from its
+  own fixes (see [GNSS and LTE cycle](#gnss-and-lte-cycle)). `FENCE` without
+  a value clears the staged fence. A fence saved by an older firmware keeps
+  its radius; its centre is learned again after the update.
 - `SAVE` — validates the staged APN, webhook and fence and saves them on the
   nRF9160.
 - `TAG <name>` — stores the advertised name of the BLE tag that keeps the
   tracker disarmed, for example `TAG FnR 6ATAG72R`. `TAG` without a value
   stops scanning and leaves the tracker armed.
+- `FORCEARM 1` / `FORCEARM 0` — forces the armed state: the tracker stays
+  armed no matter what the presence sources see, and the Bluetooth radio
+  switches off until the force is cleared, so no tag or phone can disarm it
+  or reach the BLE terminal. Bare `FORCEARM` prints the current state.
 - `SENSITIVITY 1-10` — sets how easily the movement sensor reacts: 1 reacts
   to large movements and shocks only, 10 to little movements.
-- `DEBUGLOG 1` / `DEBUGLOG 0` — chooses whether every log line is delivered
-  or only the LTE send decisions and warnings; 0 is the default.
-- `GPS <lat> <lon>` — simulates the position in degrees so the tracker
-  uplinks it without a GNSS search. Bare `GPS` stops the simulation and
-  searches again.
+- `DEBUGLOG 1` / `DEBUGLOG 0` — chooses whether every log line is
+  delivered or only the LTE send decisions, the skipped-send warnings
+  and the inside- and outside-the-fence fix notes; 0 is the default.
+- `GPS <lat> <lon>` — simulates the position in degrees so the tracker uses
+  it instead of searching; the simulated position follows the same send
+  rules as a GNSS fix. Bare `GPS` stops the simulation and searches again.
 - `PAIR` — opens the BLE pairing window for a limited time.
 - `LOG` — prints the stored log lines, oldest first.
 - `CLEARLOG` — erases the stored log.
 
-`TAG`, `SENSITIVITY`, `DEBUGLOG` and `GPS` take effect immediately and are
-stored on the nRF52840; `SAVE` is not needed for them. The staged `APN`,
-`WEBHOOK` and `FENCE` values are only stored after `SAVE`.
+`TAG`, `SENSITIVITY`, `FORCEARM`, `DEBUGLOG` and `GPS` take effect immediately
+and are stored on the nRF52840; `SAVE` is not needed for them. The staged
+`APN`, `WEBHOOK` and `FENCE` values are only stored after `SAVE`.
 
 ## Saving and storage
 
@@ -81,6 +88,15 @@ advertises mainly while the screen is on; a phone in a pocket with the screen
 off does not keep the tracker disarmed. Keeping a BLE terminal app connected
 to the tracker always counts as presence.
 
+`FORCEARM 1` overrides the presence sources: the tracker stays armed and the
+nRF52840 switches Bluetooth off entirely, so no tag or phone is seen and the
+BLE terminal is unreachable; the USB terminal remains available. `PAIR` is
+rejected while forced. `FORCEARM 0` hands arming back to the sources; since
+Bluetooth was off, the tracker stays armed until a tag or phone is seen
+again. The force state survives resets and is re-sent to the nRF9160 every
+few seconds, so both processors agree after either one restarts. The state
+change is uplinked to the webhook like every armed-state change.
+
 ## Log
 
 All log lines from both processors are stored in a dedicated 296 KB flash
@@ -92,8 +108,8 @@ prints.
 
 `DEBUGLOG 1` delivers every log line to the terminal and the stored log;
 `DEBUGLOG 0` (the default) delivers only the lines that explain an LTE send
-decision and the skipped-send warnings. The choice survives resets and `SHOW`
-displays it.
+decision, the skipped-send warnings, and the inside- and outside-the-fence
+fix notes. The choice survives resets and `SHOW` displays it.
 
 Log timestamps come from the LTE network: the modem reads the date and time
 after it registers and again on every further LTE connection, and the log
@@ -101,7 +117,8 @@ shows it once it has synced. The date is logged with the first entry after a
 reboot and when the day rolls over at midnight; every other entry shows the
 time only. Before the first LTE connection the timestamps show the uptime
 wrapped into a 24 hour clock. On the nRF91 the timestamp is followed by `[A]`
-or `[D]`, the current armed or disarmed state.
+or `[D]`, the current armed or disarmed state, or by `[F]` while force arm
+is on.
 
 ## Log over Bluetooth
 
@@ -118,12 +135,16 @@ log keeps everything.
 ## Environment readings
 
 The nRF91 samples BME680 temperature, relative humidity and pressure every
-five minutes. While armed, it queues all three readings when one of the
+fifteen minutes. While armed, it queues all three readings when one of the
 following changes relative to the last successfully delivered readings:
 
 - temperature by at least 0.5 °C
 - relative humidity by at least 5 percentage points
 - pressure by at least 2%
+
+A sample that stays within these bounds is logged as `Environment within
+limits`, armed and disarmed alike, so the check is visible even when
+nothing is sent; that line only appears with `DEBUGLOG 1`.
 
 While armed, the readings are also queued at least one hour after the last
 successful environmental upload, and after a short button press. When
@@ -142,7 +163,7 @@ posted as JSON over HTTPS. The payload kind is recognizable by its fields:
   pressure in whole pascals, battery voltage in volts. `t` is always
   present; `h`, `p` and `b` only when measured.
 * `{"lat":52.0905,"lon":5.1214}` — location
-* `{"a":1}` — armed (1) or disarmed (0)
+* `{"a":"A"}` — armed, `{"a":"D"}` — disarmed, `{"a":"F"}` — force armed
 * `{"m":1}` — movement detected
 
 Home Assistant accepts any JSON body on a webhook trigger; an automation can
@@ -163,8 +184,13 @@ quiet again. While armed, the flag is uplinked as `{"type":"m","m":1}` at
 once; a continued movement is not re-sent until the acceleration has been
 quiet in between, and after a moved uplink the next movement-triggered send
 waits five minutes. While armed, movement also triggers an immediate GNSS fix
-attempt instead of waiting out the five-minute cycle; the fence and change
-filters still decide whether the resulting location is sent. Every detected
+attempt instead of waiting out the five-minute cycle; the fence rules still
+decide whether the resulting location is sent. After a movement-triggered
+fix, further movement detections wait five minutes before they trigger the
+next fix attempt; the periodic five-minute check keeps running in between
+while the movement continues. Movement also
+keeps the periodic five-minute fix attempt running; it stops again once the
+acceleration has been quiet for fifteen minutes. Every detected
 movement is logged, including bursts the five-minute cooldown skips; a button
 press still delivers a latched movement right away. While disarmed the
 uplink is skipped with a warning and the flag is delivered with the next
@@ -179,29 +205,46 @@ session and the modem stays off the network until the next send, state
 change, or movement alert. GNSS attempts start at least five minutes apart.
 The first fix has a 180-second timeout and later attempts have a 60-second
 timeout, adjustable with `CONFIG_APP_GNSS_FIRST_FIX_TIMEOUT` and
-`CONFIG_APP_GNSS_FIX_TIMEOUT`.
+`CONFIG_APP_GNSS_FIX_TIMEOUT`. The periodic attempt runs only while the
+accelerometer has detected movement within the last fifteen minutes; a parked
+tracker skips it, because its position cannot change without the accelerometer
+noticing first. Movement, a short button press, and the `GPS` simulation
+still force a fix at any time, except that movement waits five minutes
+since the previous movement-triggered fix. The hourly refresh keeps a fix
+attempt running once per hour while armed; while disarmed parked, the daily
+heartbeat takes over that role once per day.
 
 The environment upload goes first, then the device attempts a GNSS fix and
 sends the location; the location travels in the same LTE session when a fix
-is already in hand, otherwise in a second session. While armed, environment
-and location are sent:
+is already in hand, otherwise in a second session. While armed, the
+environment is sent on a button press, when a reading leaves its bounds,
+and at least once per hour.
 
-- at least once per hour, bypassing the change filters
-- after a short button press, bypassing the change filters
-- when the fix is outside the fence saved with `FENCE`; the position is
-  re-checked every five minutes
-- without a fence, when the fix is more than 100 metres from the last
-  delivered location (`CONFIG_APP_GNSS_LOCATION_CHANGE_FILTER=y`, the
-  default)
+The fence centre is learned, not configured: the first fix after boot
+anchors the fence and is sent, and while armed a fix that lands outside the
+fence is reported and moves the centre to that position, so the fence
+follows the tracker. Every fix is logged with its distance from the
+centre, inside or outside the fence, armed and disarmed alike. A tracker inside
+the fence stays silent apart from the
+daily heartbeat: the location is sent once per 24 hours regardless of
+movement or position, armed and disarmed alike. Without a fence the tracker
+is treated as always inside one, so only the heartbeat and manual requests
+send. Automatic location sends wait at least five minutes since the
+previous one; button presses and `GPS` simulations are not limited. A
+breach detected inside that spacing is picked up by the next fix check
+instead.
 
-While disarmed, both are sent only after a short button press; timed sends
-and the five-minute forced retry are skipped, and a warning is logged when a
-timed send is skipped. A button press during an ongoing GNSS search aborts
+While disarmed, the fence check and the hourly refresh are skipped and the
+environment is sent only after a short button press; the daily heartbeat
+still wakes the GNSS up, and a short button press still sends everything
+immediately. A button press during an ongoing GNSS search aborts
 the search, sends the measurements first, and restarts the search afterwards.
-An armed or disarmed change re-checks the position and takes a fresh sensor
-reading immediately. A missing fix or LTE connection can delay reports; while
-armed, a forced update that cannot get a fix is retried every five minutes.
-The location baseline is lost on reset.
+An armed or disarmed change takes a fresh sensor reading immediately and
+re-checks the position on the next pass, subject to the motion gate. A
+missing fix or LTE connection can delay reports; a forced update
+that cannot get a fix is retried every five minutes, and a fix that leads to
+no send waits out the hour like a delivered one. The learned fence centre
+is lost on reset and re-anchored by the first fix, which is sent.
 
 ## Status LED
 

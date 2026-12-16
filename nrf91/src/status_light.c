@@ -170,6 +170,10 @@ static void light_thread(void)
 			} else if (strcmp(line.text, "PRESENCE|0") == 0) {
 				phone_present = false;
 				armed_state_set(true);
+			} else if (strcmp(line.text, "FARM|1") == 0) {
+				armed_state_force(true);
+			} else if (strcmp(line.text, "FARM|0") == 0) {
+				armed_state_force(false);
 			} else if (strncmp(line.text, "GPS|", 4) == 0) {
 				webhook_handle_gps_frame(line.text + 4);
 			} else if (strncmp(line.text, "SENS|", 5) == 0) {
